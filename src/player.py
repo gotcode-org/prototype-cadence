@@ -15,6 +15,7 @@ import logging
 import os
 import random
 import subprocess
+import struct
 import tempfile
 from collections import deque
 from typing import Any, Optional, Union
@@ -64,6 +65,10 @@ class YTAudioSource(discord.AudioSource):
         self._bytes_read = 0
         self._first_frame_logged = False
         self._eof_logged = False
+        self._level_frames = 0
+        self._level_samples = 0
+        self._level_nonzero_samples = 0
+        self._level_peak = 0
 
         # Ensure cache directory exists
         os.makedirs(self._CACHE_DIR, exist_ok=True)
@@ -127,6 +132,7 @@ class YTAudioSource(discord.AudioSource):
         FRAME_SIZE = 3840
         data = self._ffmpeg.stdout.read(FRAME_SIZE)
         if not data or len(data) == 0:
+            self._log_pcm_levels()
             if not self._eof_logged:
                 self._eof_logged = True
                 log.info(
@@ -136,12 +142,38 @@ class YTAudioSource(discord.AudioSource):
                 )
             return b''
         self._bytes_read += len(data)
+        sample_bytes = data[:len(data) - (len(data) % 2)]
+        for (sample,) in struct.iter_unpack('<h', sample_bytes):
+            magnitude = abs(sample)
+            self._level_samples += 1
+            if magnitude:
+                self._level_nonzero_samples += 1
+            if magnitude > self._level_peak:
+                self._level_peak = magnitude
+        self._level_frames += 1
+        if self._level_frames >= 250:
+            self._log_pcm_levels()
         if not self._first_frame_logged:
             self._first_frame_logged = True
             log.info('First FFmpeg PCM frame: %d bytes', len(data))
         if len(data) < FRAME_SIZE:
             data += b'\x00' * (FRAME_SIZE - len(data))
         return data
+
+    def _log_pcm_levels(self) -> None:
+        if not self._level_frames:
+            return
+        log.info(
+            'PCM level: frames=%d samples=%d nonzero_samples=%d peak=%d',
+            self._level_frames,
+            self._level_samples,
+            self._level_nonzero_samples,
+            self._level_peak,
+        )
+        self._level_frames = 0
+        self._level_samples = 0
+        self._level_nonzero_samples = 0
+        self._level_peak = 0
 
     def is_opus(self) -> bool:
         return False
