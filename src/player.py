@@ -15,6 +15,7 @@ import logging
 import os
 import random
 import subprocess
+import tempfile
 from collections import deque
 from typing import Any, Optional, Union
 
@@ -59,6 +60,10 @@ class YTAudioSource(discord.AudioSource):
 
         self._ffmpeg = None
         self._filepath = None
+        self._stderr_file = None
+        self._bytes_read = 0
+        self._first_frame_logged = False
+        self._eof_logged = False
 
         # Ensure cache directory exists
         os.makedirs(self._CACHE_DIR, exist_ok=True)
@@ -95,6 +100,9 @@ class YTAudioSource(discord.AudioSource):
 
         log.info('Download complete: %s. Starting ffmpeg playback.', self._filepath)
 
+        # Capture stderr in a temporary file so a full stderr pipe cannot block FFmpeg.
+        self._stderr_file = tempfile.TemporaryFile(mode='w+b')
+
         # Stream the local file through ffmpeg → PCM
         self._ffmpeg = subprocess.Popen(
             [
@@ -109,7 +117,7 @@ class YTAudioSource(discord.AudioSource):
                 'pipe:1',
             ],
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=self._stderr_file,
         )
 
     def read(self) -> bytes:
@@ -119,7 +127,18 @@ class YTAudioSource(discord.AudioSource):
         FRAME_SIZE = 3840
         data = self._ffmpeg.stdout.read(FRAME_SIZE)
         if not data or len(data) == 0:
+            if not self._eof_logged:
+                self._eof_logged = True
+                log.info(
+                    'FFmpeg PCM EOF: bytes_read=%d returncode=%s',
+                    self._bytes_read,
+                    self._ffmpeg.poll(),
+                )
             return b''
+        self._bytes_read += len(data)
+        if not self._first_frame_logged:
+            self._first_frame_logged = True
+            log.info('First FFmpeg PCM frame: %d bytes', len(data))
         if len(data) < FRAME_SIZE:
             data += b'\x00' * (FRAME_SIZE - len(data))
         return data
@@ -129,9 +148,27 @@ class YTAudioSource(discord.AudioSource):
 
     def cleanup(self):
         """Clean up ffmpeg process and delete cached file."""
-        if self._ffmpeg and self._ffmpeg.poll() is None:
-            self._ffmpeg.kill()
-            self._ffmpeg.wait()
+        if self._ffmpeg:
+            killed_during_cleanup = self._ffmpeg.poll() is None
+            if killed_during_cleanup:
+                self._ffmpeg.kill()
+            returncode = self._ffmpeg.wait()
+            log.info(
+                'FFmpeg cleanup: returncode=%s killed_during_cleanup=%s bytes_read=%d',
+                returncode,
+                killed_during_cleanup,
+                self._bytes_read,
+            )
+            if self._stderr_file:
+                self._stderr_file.flush()
+                self._stderr_file.seek(0, os.SEEK_END)
+                stderr_size = self._stderr_file.tell()
+                self._stderr_file.seek(max(0, stderr_size - 4000))
+                stderr_tail = self._stderr_file.read().decode('utf-8', errors='replace').strip()
+                if stderr_tail:
+                    log.warning('FFmpeg stderr (last 4000 bytes): %s', stderr_tail)
+                self._stderr_file.close()
+                self._stderr_file = None
         if self._filepath:
             try:
                 os.unlink(self._filepath)
@@ -400,6 +437,7 @@ class Player:
             log.info('Now playing (YouTube): %s', track.title)
 
             def after_playback(error):
+                log.info('YouTube queue playback callback: error=%r', error)
                 if error:
                     log.error('Playback error (YouTube queue): %s', error)
                 if not self._playing or not self._loop or self.mode != self.MODE_YOUTUBE:
@@ -441,6 +479,7 @@ class Player:
         log.info('Now playing (YouTube): %s', yt_track.title)
 
         def after_playback(error):
+            log.info('YouTube immediate playback callback: error=%r', error)
             if error:
                 log.error('Playback error (YouTube immediate): %s', error)
             if not self._playing or not self._loop:
