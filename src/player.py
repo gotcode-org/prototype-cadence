@@ -316,6 +316,32 @@ class Player:
             getattr(connection, 'dave_downgraded', None),
         )
 
+        # Log only the safe fields from DAVE transition control messages.
+        # The raw gateway frame can contain voice tokens or transport keys.
+        ws = getattr(connection, 'ws', None)
+        if ws is not None and not getattr(ws, '_cadence_dave_transition_monitor', False):
+            previous_hook = getattr(ws, '_hook', None)
+
+            async def log_dave_transition(_ws, message):
+                if previous_hook:
+                    await previous_hook(_ws, message)
+                if not isinstance(message, dict):
+                    return
+                op = message.get('op')
+                if op in (21, 22, 23, 24):
+                    data = message.get('d') or {}
+                    log.info(
+                        'DAVE transition control: opcode=%s transition_id=%s '
+                        'protocol_version=%s epoch=%s',
+                        op,
+                        data.get('transition_id'),
+                        data.get('protocol_version'),
+                        data.get('epoch'),
+                    )
+
+            ws._hook = log_dave_transition
+            ws._cadence_dave_transition_monitor = True
+
     async def leave(self, save_queue: bool = False) -> None:
         """Disconnect from voice."""
         if self.voice_client:
