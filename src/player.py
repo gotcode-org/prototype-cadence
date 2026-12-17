@@ -276,6 +276,18 @@ class Player:
 
         self._loop = asyncio.get_event_loop()
 
+        # Report the negotiated voice encryption state without logging secrets.
+        connection = getattr(self.voice_client, '_connection', None)
+        log.info(
+            'Discord voice encryption: mode=%s dave_protocol_version=%s '
+            'dave_session=%s can_encrypt=%s dave_downgraded=%s',
+            getattr(self.voice_client, 'mode', None),
+            getattr(connection, 'dave_protocol_version', None),
+            bool(getattr(connection, 'dave_session', None)),
+            getattr(connection, 'can_encrypt', None),
+            getattr(connection, 'dave_downgraded', None),
+        )
+
     async def leave(self, save_queue: bool = False) -> None:
         """Disconnect from voice."""
         if self.voice_client:
