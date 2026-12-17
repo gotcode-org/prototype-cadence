@@ -388,12 +388,16 @@ class Player:
 
         def voice_encryption_state():
             connection = getattr(voice_client, '_connection', None)
+            session = getattr(connection, 'dave_session', None)
             return (
                 getattr(voice_client, 'mode', None),
                 getattr(connection, 'dave_protocol_version', None),
-                bool(getattr(connection, 'dave_session', None)),
+                bool(session),
                 getattr(connection, 'can_encrypt', None),
                 getattr(connection, 'dave_downgraded', None),
+                getattr(session, 'ready', None),
+                getattr(session, 'status', None),
+                getattr(session, 'epoch', None),
             )
 
         async def watch_voice_encryption_state():
@@ -404,7 +408,8 @@ class Player:
                     log.info(
                         'Voice encryption during playback: mode=%s '
                         'dave_protocol_version=%s dave_session=%s '
-                        'can_encrypt=%s dave_downgraded=%s',
+                        'can_encrypt=%s dave_downgraded=%s '
+                        'dave_ready=%s dave_status=%r dave_epoch=%s',
                         *state,
                     )
                     previous_state = state
