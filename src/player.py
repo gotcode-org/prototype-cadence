@@ -356,7 +356,35 @@ class Player:
         if self.voice_client.is_playing():
             self.voice_client.stop()
 
-        self.voice_client.play(source, after=after_callback)
+        voice_client = self.voice_client
+
+        def voice_encryption_state():
+            connection = getattr(voice_client, '_connection', None)
+            return (
+                getattr(voice_client, 'mode', None),
+                getattr(connection, 'dave_protocol_version', None),
+                bool(getattr(connection, 'dave_session', None)),
+                getattr(connection, 'can_encrypt', None),
+                getattr(connection, 'dave_downgraded', None),
+            )
+
+        async def watch_voice_encryption_state():
+            previous_state = None
+            while voice_client.is_playing():
+                state = voice_encryption_state()
+                if state != previous_state:
+                    log.info(
+                        'Voice encryption during playback: mode=%s '
+                        'dave_protocol_version=%s dave_session=%s '
+                        'can_encrypt=%s dave_downgraded=%s',
+                        *state,
+                    )
+                    previous_state = state
+                await asyncio.sleep(1)
+
+        voice_client.play(source, after=after_callback)
+        if self._loop:
+            self._loop.create_task(watch_voice_encryption_state())
         return True
 
     # ------------------------------------------------------------------
