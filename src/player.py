@@ -386,6 +386,38 @@ class Player:
 
         voice_client = self.voice_client
 
+        # Count final encrypted RTP packets at discord.py's UDP send boundary.
+        # Log only packet sizes and send outcomes; never packet contents.
+        connection = getattr(voice_client, '_connection', None)
+        if connection is not None and not getattr(connection, '_cadence_udp_monitor', False):
+            original_send_packet = connection.send_packet
+            connection._cadence_udp_monitor = True
+            connection._cadence_udp_packets = 0
+            connection._cadence_udp_bytes = 0
+
+            def monitored_send_packet(packet):
+                try:
+                    result = original_send_packet(packet)
+                except Exception as exc:
+                    log.error(
+                        'Voice UDP send failed: packet_bytes=%d error=%s',
+                        len(packet), type(exc).__name__,
+                    )
+                    raise
+                connection._cadence_udp_packets += 1
+                connection._cadence_udp_bytes += len(packet)
+                if connection._cadence_udp_packets % 250 == 0:
+                    log.info(
+                        'Voice UDP packets sent: packets=%d total_bytes=%d '
+                        'last_packet_bytes=%d',
+                        connection._cadence_udp_packets,
+                        connection._cadence_udp_bytes,
+                        len(packet),
+                    )
+                return result
+
+            connection.send_packet = monitored_send_packet
+
         def voice_encryption_state():
             connection = getattr(voice_client, '_connection', None)
             session = getattr(connection, 'dave_session', None)
