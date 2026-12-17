@@ -27,6 +27,34 @@ from pandora_client import PandoraClient, Track
 
 log = logging.getLogger(__name__)
 
+
+class _DAVEHandshakeFilter(logging.Filter):
+    """Keep temporary discord.py handshake diagnostics narrowly scoped."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.levelno < logging.DEBUG:
+            return False
+        message = record.getMessage().upper()
+        return 'DAVE' in message or 'MLS' in message
+
+
+def _enable_dave_handshake_logging() -> None:
+    """Capture only DAVE/MLS debug messages from discord.py."""
+    for logger_name in ('discord.gateway', 'discord.voice_state'):
+        target_logger = logging.getLogger(logger_name)
+        target_logger.setLevel(logging.DEBUG)
+        if any(getattr(handler, '_cadence_dave_handshake', False)
+               for handler in target_logger.handlers):
+            continue
+        handler = logging.StreamHandler()
+        handler.setLevel(logging.DEBUG)
+        handler.addFilter(_DAVEHandshakeFilter())
+        handler._cadence_dave_handshake = True
+        target_logger.addHandler(handler)
+
+
+_enable_dave_handshake_logging()
+
 # ffmpeg options for streaming HTTP audio into Discord voice
 # -err_detect ignore_err  → skip corrupted frames instead of aborting
 # -fflags +discardcorrupt → drop corrupt packets rather than dying
